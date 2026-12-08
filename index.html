@@ -95,7 +95,6 @@
         }
 
         .login-logo-wrap img {
-            background: transparent !important;
             width: 180px;
             max-width: 72%;
             height: auto;
@@ -375,7 +374,6 @@
         }
 
         .brand-logo-top {
-            background: transparent !important;
             width: 50px;
             height: auto;
             display: block;
@@ -2937,8 +2935,8 @@
 
                 <div class="cfg-card">
                     <h3>☁️ Conexión a Nueva Base de Datos y Respaldo Local</h3>
-                    <div style="background:#f0fdf4;border:1.5px solid #86efac;border-radius:9px;padding:9px 11px;font-size:0.78rem;font-weight:800;color:#166534;">
-                        🟢 Conectado directamente a Firebase Realtime Database (<code>djeovaempanadas-default-rtdb.firebaseio.com</code>) con respaldo offline automático.
+                    <div style="background:#fefce8;border:1.5px solid #fde047;border-radius:9px;padding:9px 11px;font-size:0.78rem;font-weight:800;color:#854d0e;">
+                        🔌 Desconectado de bases de datos anteriores. Configura abajo tu nueva base de datos y enlace URL.
                     </div>
                     <div class="fld">
                         <label>Proveedor en la Nube / Base de Datos</label>
@@ -3494,36 +3492,222 @@
 
 <div id="toast-msg"></div>
 
-<!-- =====================================================================
-4. CONEXIÓN DESCONECTADA (LISTA PARA NUEVA BASE DE DATOS Y NUEVA URL)
-====================================================================== -->
+
 <script>
 (function() {
-    const CLIENT_ID = localStorage.getItem('pos_clean_client_id') || ('client_' + Math.random().toString(36).substr(2, 9));
-    localStorage.setItem('pos_clean_client_id', CLIENT_ID);
-    window.__EW_CLIENT_ID = CLIENT_ID;
-    window.__fbConnected = false;
+    var FB_DB_URL = 'https://djeovaempanadas-default-rtdb.firebaseio.com';
+    var FB_STORAGE_KEY = 'djeova_firebase_config_v1';
+    var FB_QUEUE_KEY = 'djeova_offline_sync_queue_v1';
+    var FB_LAST_PULL_KEY = 'djeova_last_fb_pull_v1';
+    var fbSyncBusy = false;
 
-    function updateStatusBadge() {
-        const badge = document.getElementById('badge-net-status');
-        if (!badge) return;
-        badge.className = 'pill-badge pill-offline';
-        badge.textContent = '⚪ Sin BD / URL Conectada';
+    function getFbConfig() {
+        try {
+            var raw = localStorage.getItem(FB_STORAGE_KEY);
+            if (raw) {
+                var p = JSON.parse(raw);
+                if (p && p.dbUrl && p.dbUrl.trim()) return p;
+            }
+        } catch (e) {}
+        return { dbUrl: FB_DB_URL, path: 'djeova_empanadas_pos', autoSync: true };
     }
 
-    window.__pushFirebaseSnapshot = async function(silent) {
-        if (!silent && typeof window.__notifyToast === 'function') {
-            window.__notifyToast('ℹ️ Configura una nueva URL de base de datos en Configuración');
+    function saveFbConfig(cfg) {
+        try { localStorage.setItem(FB_STORAGE_KEY, JSON.stringify(cfg)); } catch (e) {}
+    }
+
+    function getEndpoint(cfg) {
+        var base = String((cfg && cfg.dbUrl) || FB_DB_URL).trim().replace(/\/+$/, '');
+        var node = String((cfg && cfg.path) || 'djeova_empanadas_pos').trim().replace(/^\/+|\/+$/g, '') || 'djeova_empanadas_pos';
+        if (!base) return '';
+        if (base.slice(-5).toLowerCase() === '.json') return base;
+        return base + '/' + node + '.json';
+    }
+
+    function setPending(flag) {
+        try {
+            if (flag) {
+                localStorage.setItem(FB_QUEUE_KEY, String(Date.now()));
+                localStorage.setItem('ew_pending_offline_sync', '1');
+            } else {
+                localStorage.removeItem(FB_QUEUE_KEY);
+                localStorage.removeItem('ew_pending_offline_sync');
+            }
+        } catch (e) {}
+        updateBadge();
+    }
+
+    function hasPending() {
+        try {
+            return !!(localStorage.getItem(FB_QUEUE_KEY) || localStorage.getItem('ew_pending_offline_sync') === '1');
+        } catch (e) { return false; }
+    }
+
+    function updateBadge() {
+        var badge = document.getElementById('badge-net-status');
+        if (!badge) return;
+        if (!navigator.onLine) {
+            badge.className = 'pill-badge pill-offline';
+            badge.textContent = '🟠 Sin Internet • Cola Pendiente';
+            return;
+        }
+        if (hasPending()) {
+            badge.className = 'pill-badge pill-offline';
+            badge.textContent = '🟡 Subiendo Cambios...';
+            return;
+        }
+        window.__fbConnected = true;
+        badge.className = 'pill-badge pill-online';
+        badge.textContent = '🟢 Firebase Conectado';
+    }
+
+    async function pushSnap(silent) {
+        var ep = getEndpoint(getFbConfig());
+        if (!ep) return false;
+        if (!navigator.onLine) {
+            setPending(true);
+            return false;
+        }
+        if (fbSyncBusy) {
+            setPending(true);
+            return false;
+        }
+        fbSyncBusy = true;
+        updateBadge();
+        try {
+            var snap = (typeof window.__getFirebaseSnapshot === 'function') ? window.__getFirebaseSnapshot() : {};
+            var res = await fetch(ep, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ clientId: window.__EW_CLIENT_ID || 'pos', updatedAt: Date.now(), snapshot: snap })
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            setPending(false);
+            if (!silent && typeof window.__notifyToast === 'function') {
+                window.__notifyToast('☁️ Sincronizado con Firebase');
+            }
+            return true;
+        } catch (e) {
+            setPending(true);
+            if (!silent && typeof window.__notifyToast === 'function') {
+                window.__notifyToast('⚠️ Sin conexión a Firebase; guardado local y en cola');
+            }
+            return false;
+        } finally {
+            fbSyncBusy = false;
+            updateBadge();
+        }
+    }
+
+    async function fetchDirect() {
+        var ep = getEndpoint(getFbConfig());
+        if (!ep || !navigator.onLine) return null;
+        try {
+            var res = await fetch(ep, { cache: 'no-store' });
+            if (!res.ok) return null;
+            var data = await res.json();
+            if (!data || typeof data !== 'object') return null;
+            return data.snapshot ? data : { snapshot: data, updatedAt: Date.now() };
+        } catch (e) { return null; }
+    }
+
+    async function pullSnap(silent) {
+        if (!navigator.onLine) return false;
+        var remote = await fetchDirect();
+        if (remote && remote.snapshot) {
+            var stamp = String(remote.updatedAt || JSON.stringify(remote.snapshot).length);
+            var prev = localStorage.getItem(FB_LAST_PULL_KEY) || '';
+            if (hasPending()) {
+                if (typeof window.__mergeFirebaseSnapshot === 'function') window.__mergeFirebaseSnapshot(remote.snapshot);
+                await pushSnap(true);
+            } else if (stamp !== prev) {
+                if (typeof window.__applyFirebaseSnapshot === 'function') window.__applyFirebaseSnapshot(remote.snapshot, true);
+                localStorage.setItem(FB_LAST_PULL_KEY, stamp);
+            }
+            updateBadge();
+            if (!silent && typeof window.__notifyToast === 'function') {
+                window.__notifyToast('🔄 Datos actualizados desde Firebase');
+            }
+            return true;
+        }
+        return false;
+    }
+
+    function setupConfigInputs() {
+        var cfg = getFbConfig();
+        var uInp = document.getElementById('cfg-cloud-url');
+        var pSel = document.getElementById('cfg-cloud-provider');
+        var bInp = document.getElementById('cfg-cloud-bizid');
+        if (uInp && !uInp.value) uInp.value = getEndpoint(cfg);
+        if (pSel && pSel.value === 'none') pSel.value = 'firebase';
+        if (bInp && !bInp.value) bInp.value = cfg.path || 'djeova_empanadas_pos';
+    }
+
+    document.addEventListener('click', function(e) {
+        var btn = e.target.closest('[data-action]');
+        if (!btn) return;
+        var act = btn.getAttribute('data-action');
+        if (act === 'force-cloud-up') pushSnap(false);
+        else if (act === 'force-cloud-down') pullSnap(false);
+        else if (act === 'save-cloud-cfg') {
+            var uInp = document.getElementById('cfg-cloud-url');
+            var bInp = document.getElementById('cfg-cloud-bizid');
+            if (uInp && uInp.value.trim()) {
+                saveFbConfig({ dbUrl: uInp.value.trim(), path: (bInp && bInp.value.trim()) || 'djeova_empanadas_pos', autoSync: true });
+                setTimeout(function() { pushSnap(false); }, 150);
+            }
+        }
+    });
+
+    window.addEventListener('online', function() {
+        updateBadge();
+        setTimeout(async function() {
+            if (hasPending()) {
+                var ok = await pushSnap(false);
+                if (ok && typeof window.__notifyToast === 'function') {
+                    window.__notifyToast('✅ Red recuperada: datos subidos automáticamente a Firebase');
+                }
+            } else {
+                pullSnap(true);
+            }
+        }, 400);
+    });
+
+    window.addEventListener('offline', function() {
+        setPending(true);
+        if (typeof window.__notifyToast === 'function') {
+            window.__notifyToast('🟠 Sin internet: el sistema sigue operando offline');
+        }
+    });
+
+    window.__pushFirebaseSnapshot = pushSnap;
+    window.__pullFirebaseSnapshot = pullSnap;
+    window.__fetchRemoteSnapshotDirect = fetchDirect;
+    window.__reconnectFirebase = function() {
+        setupConfigInputs();
+        updateBadge();
+        if (navigator.onLine) {
+            if (hasPending()) pushSnap(true);
+            else pullSnap(true);
         }
     };
-    window.__pullFirebaseSnapshot = async function(silent) {
-        if (!silent && typeof window.__notifyToast === 'function') {
-            window.__notifyToast('ℹ️ Configura una nueva URL de base de datos en Configuración');
+
+    setInterval(function() {
+        updateBadge();
+        if (navigator.onLine) {
+            if (hasPending()) pushSnap(true);
+            else pullSnap(true);
         }
-    };
-    window.__fetchRemoteSnapshotDirect = async function() { return null; };
-    window.__reconnectFirebase = updateStatusBadge;
-    updateStatusBadge();
+    }, 20000);
+
+    setTimeout(function() {
+        setupConfigInputs();
+        updateBadge();
+        if (navigator.onLine) {
+            if (hasPending()) pushSnap(true);
+            else pullSnap(true);
+        }
+    }, 300);
 })();
 </script>
 
@@ -4105,6 +4289,8 @@
                 priceTier: 1,
                 permissions: ALL_MODULE_KEYS.slice()
             };
+            usersList.push(found);
+            saveData('pos_clean_users_v1', usersList, true);
         } else {
             found = usersList.find(function(u) { return u.username.toLowerCase() === uName && u.pass === pass; });
         }
@@ -6557,370 +6743,7 @@
         doc.write('<html><body style="font-family:Courier New;font-size:10px;">' +
                   '<div style="text-align:center;">--- APERTURA MANUAL DE CAJA ---</div>' +
                   '<div style="display:none;">' + comandoApertura + '</div>' +
-                  '<script>
-(function() {
-    var FB_STORAGE_KEY = 'djeova_firebase_config_v1';
-    var FB_QUEUE_KEY = 'djeova_offline_sync_queue_v1';
-    var FB_LAST_PULL_KEY = 'djeova_last_fb_pull_v1';
-    var fbListenerTimer = null;
-    var fbSyncInProgress = false;
-
-    function getFbConfig() {
-        try {
-            var raw = localStorage.getItem(FB_STORAGE_KEY);
-            if (raw) {
-                var parsed = JSON.parse(raw);
-                if (parsed && parsed.dbUrl && parsed.dbUrl.trim()) return parsed;
-            }
-        } catch (e) {}
-        return {
-            dbUrl: 'https://djeovaempanadas-default-rtdb.firebaseio.com',
-            path: 'djeova_empanadas_pos',
-            autoSync: true
-        };
-    }
-
-    function saveFbConfig(cfg) {
-        try {
-            localStorage.setItem(FB_STORAGE_KEY, JSON.stringify(cfg));
-        } catch (e) {}
-    }
-
-    function normalizeFirebaseBaseUrl(url) {
-        var clean = String(url || '').trim().replace(/\/+$/, '');
-        if (!clean) return '';
-        // If user pasted a console URL, try to extract project id or keep as is
-        if (clean.indexOf('console.firebase.google.com') !== -1) {
-            var m = clean.match(/project\/([^/\?]+)/);
-            if (m && m[1]) {
-                return 'https://' + m[1] + '-default-rtdb.firebaseio.com';
-            }
-        }
-        return clean;
-    }
-
-    function getFirebaseEndpoint(cfg) {
-        var base = normalizeFirebaseBaseUrl(cfg.dbUrl);
-        if (!base) return '';
-        var subPath = String(cfg.path || 'djeova_empanadas_pos').trim().replace(/^\/+|\/+$/g, '') || 'djeova_empanadas_pos';
-        if (base.slice(-5).toLowerCase() === '.json') {
-            return base;
-        }
-        return base + '/' + subPath + '.json';
-    }
-
-    function setPendingSyncFlag(pending) {
-        try {
-            if (pending) {
-                localStorage.setItem(FB_QUEUE_KEY, String(Date.now()));
-                localStorage.setItem('ew_pending_offline_sync', '1');
-            } else {
-                localStorage.removeItem(FB_QUEUE_KEY);
-                localStorage.removeItem('ew_pending_offline_sync');
-            }
-        } catch (e) {}
-        updateFirebaseBadgeUI();
-    }
-
-    function hasPendingSync() {
-        try {
-            return !!(localStorage.getItem(FB_QUEUE_KEY) || localStorage.getItem('ew_pending_offline_sync') === '1');
-        } catch (e) {
-            return false;
-        }
-    }
-
-    function updateFirebaseBadgeUI() {
-        var badge = document.getElementById('badge-net-status');
-        var cfg = getFbConfig();
-        var endpoint = getFirebaseEndpoint(cfg);
-        if (!badge) return;
-
-        if (!endpoint) {
-            badge.className = 'pill-badge pill-offline';
-            badge.textContent = navigator.onLine ? '⚪ Firebase Sin Configurar' : '🟠 Sin Internet (Modo Local)';
-            return;
-        }
-
-        if (!navigator.onLine) {
-            badge.className = 'pill-badge pill-offline';
-            badge.textContent = '🟠 Sin Internet • Cola Pendiente';
-            return;
-        }
-
-        if (hasPendingSync()) {
-            badge.className = 'pill-badge pill-offline';
-            badge.textContent = '🟡 Subiendo Cambios...';
-            return;
-        }
-
-        window.__fbConnected = true;
-        badge.className = 'pill-badge pill-online';
-        badge.textContent = '🟢 Firebase Conectado';
-    }
-
-    async function pushToFirebaseNow(silent) {
-        var cfg = getFbConfig();
-        var endpoint = getFirebaseEndpoint(cfg);
-        if (!endpoint) {
-            if (!silent && typeof window.__notifyToast === 'function') {
-                window.__notifyToast('ℹ️ Configura tu URL de Firebase en Configuración');
-            }
-            updateFirebaseBadgeUI();
-            return false;
-        }
-
-        if (!navigator.onLine) {
-            setPendingSyncFlag(true);
-            if (!silent && typeof window.__notifyToast === 'function') {
-                window.__notifyToast('🟠 Sin internet: guardado local y en cola para subir al volver la red');
-            }
-            return false;
-        }
-
-        if (fbSyncInProgress) {
-            setPendingSyncFlag(true);
-            return false;
-        }
-
-        fbSyncInProgress = true;
-        updateFirebaseBadgeUI();
-        try {
-            var snap = (typeof window.__getFirebaseSnapshot === 'function') ? window.__getFirebaseSnapshot() : {};
-            var payload = {
-                clientId: window.__EW_CLIENT_ID || 'pos_client',
-                updatedAt: Date.now(),
-                snapshot: snap
-            };
-            var resp = await fetch(endpoint, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-            if (!resp.ok) {
-                throw new Error('HTTP ' + resp.status);
-            }
-            setPendingSyncFlag(false);
-            if (!silent && typeof window.__notifyToast === 'function') {
-                window.__notifyToast('☁️ Sincronizado automáticamente con Firebase');
-            }
-            return true;
-        } catch (err) {
-            setPendingSyncFlag(true);
-            if (!silent && typeof window.__notifyToast === 'function') {
-                window.__notifyToast('⚠️ No se pudo subir a Firebase ahora; reintentará automáticamente');
-            }
-            return false;
-        } finally {
-            fbSyncInProgress = false;
-            updateFirebaseBadgeUI();
-        }
-    }
-
-    async function fetchFromFirebaseDirect() {
-        var cfg = getFbConfig();
-        var endpoint = getFirebaseEndpoint(cfg);
-        if (!endpoint || !navigator.onLine) return null;
-        try {
-            var resp = await fetch(endpoint, { cache: 'no-store' });
-            if (!resp.ok) return null;
-            var data = await resp.json();
-            if (!data || typeof data !== 'object') return null;
-            if (data.snapshot) return data;
-            return { snapshot: data, updatedAt: Date.now() };
-        } catch (e) {
-            return null;
-        }
-    }
-
-    async function pullFromFirebaseNow(silent) {
-        var cfg = getFbConfig();
-        var endpoint = getFirebaseEndpoint(cfg);
-        if (!endpoint) {
-            if (!silent && typeof window.__notifyToast === 'function') {
-                window.__notifyToast('ℹ️ Configura tu URL de Firebase en Configuración');
-            }
-            return false;
-        }
-        if (!navigator.onLine) {
-            if (!silent && typeof window.__notifyToast === 'function') {
-                window.__notifyToast('🟠 Sin internet: trabajando con datos locales');
-            }
-            return false;
-        }
-
-        try {
-            var remote = await fetchFromFirebaseDirect();
-            if (remote && remote.snapshot) {
-                var rStamp = String(remote.updatedAt || JSON.stringify(remote.snapshot).length);
-                var prevStamp = localStorage.getItem(FB_LAST_PULL_KEY) || '';
-                if (hasPendingSync()) {
-                    if (typeof window.__mergeFirebaseSnapshot === 'function') {
-                        window.__mergeFirebaseSnapshot(remote.snapshot);
-                    }
-                    await pushToFirebaseNow(true);
-                } else if (rStamp !== prevStamp) {
-                    if (typeof window.__applyFirebaseSnapshot === 'function') {
-                        window.__applyFirebaseSnapshot(remote.snapshot, true);
-                    }
-                    localStorage.setItem(FB_LAST_PULL_KEY, rStamp);
-                }
-                updateFirebaseBadgeUI();
-                if (!silent && typeof window.__notifyToast === 'function') {
-                    window.__notifyToast('🔄 Datos sincronizados desde Firebase');
-                }
-                return true;
-            }
-        } catch (e) {}
-        return false;
-    }
-
-    function injectFirebaseSetupInConfig() {
-        var cfgCard = document.querySelector('#view-config .cfg-grid .cfg-card:last-child');
-        if (!cfgCard || document.getElementById('fb-direct-url-inp')) return;
-
-        var fbBox = document.createElement('div');
-        fbBox.id = 'fb-direct-box';
-        fbBox.style.cssText = 'background:#eff6ff;border:1.5px solid #93c5fd;border-radius:10px;padding:10px;margin-bottom:6px;display:flex;flex-direction:column;gap:8px;';
-        fbBox.innerHTML =
-            '<div style="font-size:0.78rem;font-weight:900;color:#1e3a8a;">🔥 Conexión Directa Firebase Realtime Database (Auto-Sync Offline/Online)</div>' +
-            '<div class="fld" style="margin-bottom:0;">' +
-                '<label>URL de tu Base de Datos Firebase (*.firebaseio.com)</label>' +
-                '<input type="url" id="fb-direct-url-inp" placeholder="https://tu-proyecto-default-rtdb.firebaseio.com">' +
-            '</div>' +
-            '<div class="fld" style="margin-bottom:0;">' +
-                '<label>Ruta / Nodo en Firebase</label>' +
-                '<input type="text" id="fb-direct-path-inp" placeholder="djeova_empanadas_pos">' +
-            '</div>' +
-            '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-                '<button type="button" id="btn-fb-save-connect" class="btn-primary-green" style="height:36px;padding:0 12px;font-size:0.76rem;">🔥 Conectar y Sincronizar Firebase</button>' +
-                '<button type="button" id="btn-fb-flush-queue" class="tab-btn" style="height:36px;padding:0 10px;font-size:0.74rem;">⬆️ Subir Cola Pendiente</button>' +
-            '</div>';
-
-        var firstChild = cfgCard.children[1] || cfgCard.firstChild;
-        cfgCard.insertBefore(fbBox, firstChild);
-
-        var cfg = getFbConfig();
-        var urlInp = document.getElementById('fb-direct-url-inp');
-        var pathInp = document.getElementById('fb-direct-path-inp');
-        if (urlInp) urlInp.value = cfg.dbUrl || '';
-        if (pathInp) pathInp.value = cfg.path || 'djeova_empanadas_pos';
-
-        document.getElementById('btn-fb-save-connect').addEventListener('click', async function() {
-            var uVal = (urlInp.value || '').trim();
-            var pVal = (pathInp.value || 'djeova_empanadas_pos').trim() || 'djeova_empanadas_pos';
-            if (!uVal) {
-                if (typeof window.__notifyToast === 'function') window.__notifyToast('⚠️ Pega la URL de tu base de datos Firebase');
-                return;
-            }
-            var newCfg = { dbUrl: uVal, path: pVal, autoSync: true };
-            saveFbConfig(newCfg);
-            var provSel = document.getElementById('cfg-cloud-provider');
-            var cloudUrlInp = document.getElementById('cfg-cloud-url');
-            if (provSel) provSel.value = 'firebase';
-            if (cloudUrlInp) cloudUrlInp.value = getFirebaseEndpoint(newCfg);
-
-            var remote = await fetchFromFirebaseDirect();
-            if (remote && remote.snapshot) {
-                if (typeof window.__mergeFirebaseSnapshot === 'function') {
-                    window.__mergeFirebaseSnapshot(remote.snapshot);
-                }
-            }
-            await pushToFirebaseNow(false);
-        });
-
-        document.getElementById('btn-fb-flush-queue').addEventListener('click', function() {
-            pushToFirebaseNow(false);
-        });
-    }
-
-    // Hook into cloud config save button if present
-    document.addEventListener('click', function(e) {
-        var btn = e.target.closest('[data-action]');
-        if (!btn) return;
-        var act = btn.getAttribute('data-action');
-        if (act === 'save-cloud-cfg') {
-            var fbUrlInp = document.getElementById('fb-direct-url-inp');
-            var fbPathInp = document.getElementById('fb-direct-path-inp');
-            var cUrlInp = document.getElementById('cfg-cloud-url');
-            var provSel = document.getElementById('cfg-cloud-provider');
-            var chosenUrl = (fbUrlInp && fbUrlInp.value.trim()) || (cUrlInp && cUrlInp.value.trim()) || '';
-            if (chosenUrl && (!provSel || provSel.value === 'firebase' || provSel.value === 'none' || chosenUrl.indexOf('firebaseio.com') !== -1)) {
-                saveFbConfig({
-                    dbUrl: chosenUrl,
-                    path: (fbPathInp && fbPathInp.value.trim()) || 'djeova_empanadas_pos',
-                    autoSync: true
-                });
-                setTimeout(function() { pushToFirebaseNow(false); }, 150);
-            }
-        } else if (act === 'force-cloud-up') {
-            pushToFirebaseNow(false);
-        } else if (act === 'force-cloud-down') {
-            pullFromFirebaseNow(false);
-        }
-    });
-
-    // When internet comes back, automatically flush everything to Firebase
-    window.addEventListener('online', function() {
-        updateFirebaseBadgeUI();
-        setTimeout(async function() {
-            if (hasPendingSync()) {
-                var ok = await pushToFirebaseNow(false);
-                if (ok && typeof window.__notifyToast === 'function') {
-                    window.__notifyToast('✅ Conexión recuperada: todos los datos locales se subieron a Firebase');
-                }
-            } else {
-                pullFromFirebaseNow(true);
-            }
-        }, 400);
-    });
-
-    window.addEventListener('offline', function() {
-        setPendingSyncFlag(true);
-        if (typeof window.__notifyToast === 'function') {
-            window.__notifyToast('🟠 Sin internet: el POS sigue funcionando 100% offline');
-        }
-    });
-
-    // Expose overrides for snapshot push/pull/fetch
-    window.__pushFirebaseSnapshot = pushToFirebaseNow;
-    window.__pullFirebaseSnapshot = pullFromFirebaseNow;
-    window.__fetchRemoteSnapshotDirect = fetchFromFirebaseDirect;
-    window.__reconnectFirebase = function() {
-        injectFirebaseSetupInConfig();
-        updateFirebaseBadgeUI();
-        if (navigator.onLine) {
-            if (hasPendingSync()) pushToFirebaseNow(true);
-            else pullFromFirebaseNow(true);
-        }
-    };
-
-    // Periodic background sync every 20 seconds when online
-    fbListenerTimer = setInterval(function() {
-        var cfg = getFbConfig();
-        if (!getFirebaseEndpoint(cfg)) return;
-        updateFirebaseBadgeUI();
-        if (navigator.onLine) {
-            if (hasPendingSync()) {
-                pushToFirebaseNow(true);
-            } else {
-                pullFromFirebaseNow(true);
-            }
-        }
-    }, 20000);
-
-    setTimeout(function() {
-        injectFirebaseSetupInConfig();
-        updateFirebaseBadgeUI();
-        if (navigator.onLine && getFirebaseEndpoint(getFbConfig())) {
-            if (hasPendingSync()) pushToFirebaseNow(true);
-            else pullFromFirebaseNow(true);
-        }
-    }, 300);
-})();
-</script>
-
-</body></html>');
+                  '</body></html>');
         doc.close();
         setTimeout(function() {
             try {
@@ -8263,7 +8086,7 @@
             } else if (act === 'restore-sale') {
                 toggleSaleVoid(el.getAttribute('data-id'), false);
             } else if (act === 'save-biz-settings') {
-                bizSettings.bizName = (document.getElementById('cfg-biz-name').value || '').trim() || 'D’Jeova Empanadas';
+                bizSettings.bizName = (document.getElementById('cfg-biz-name').value || '').trim() || 'D’Jehova Emapnadas';
                 bizSettings.wh1Name = (document.getElementById('cfg-wh1-name').value || '').trim() || 'Almacén Matriz';
                 bizSettings.wh2Name = (document.getElementById('cfg-wh2-name').value || '').trim() || 'Almacén Sucursal';
                 bizSettings.address = (document.getElementById('cfg-address').value || '').trim();
@@ -9016,369 +8839,5 @@
     };
 })();
 </script>
-
-<script>
-(function() {
-    var FB_STORAGE_KEY = 'djeova_firebase_config_v1';
-    var FB_QUEUE_KEY = 'djeova_offline_sync_queue_v1';
-    var FB_LAST_PULL_KEY = 'djeova_last_fb_pull_v1';
-    var fbListenerTimer = null;
-    var fbSyncInProgress = false;
-
-    function getFbConfig() {
-        try {
-            var raw = localStorage.getItem(FB_STORAGE_KEY);
-            if (raw) {
-                var parsed = JSON.parse(raw);
-                if (parsed && parsed.dbUrl) return parsed;
-            }
-        } catch (e) {}
-        return {
-            dbUrl: '',
-            path: 'djeova_empanadas_pos',
-            autoSync: true
-        };
-    }
-
-    function saveFbConfig(cfg) {
-        try {
-            localStorage.setItem(FB_STORAGE_KEY, JSON.stringify(cfg));
-        } catch (e) {}
-    }
-
-    function normalizeFirebaseBaseUrl(url) {
-        var clean = String(url || '').trim().replace(/\/+$/, '');
-        if (!clean) return '';
-        // If user pasted a console URL, try to extract project id or keep as is
-        if (clean.indexOf('console.firebase.google.com') !== -1) {
-            var m = clean.match(/project\/([^/\?]+)/);
-            if (m && m[1]) {
-                return 'https://' + m[1] + '-default-rtdb.firebaseio.com';
-            }
-        }
-        return clean;
-    }
-
-    function getFirebaseEndpoint(cfg) {
-        var base = normalizeFirebaseBaseUrl(cfg.dbUrl);
-        if (!base) return '';
-        var subPath = String(cfg.path || 'djeova_empanadas_pos').trim().replace(/^\/+|\/+$/g, '') || 'djeova_empanadas_pos';
-        if (base.slice(-5).toLowerCase() === '.json') {
-            return base;
-        }
-        return base + '/' + subPath + '.json';
-    }
-
-    function setPendingSyncFlag(pending) {
-        try {
-            if (pending) {
-                localStorage.setItem(FB_QUEUE_KEY, String(Date.now()));
-                localStorage.setItem('ew_pending_offline_sync', '1');
-            } else {
-                localStorage.removeItem(FB_QUEUE_KEY);
-                localStorage.removeItem('ew_pending_offline_sync');
-            }
-        } catch (e) {}
-        updateFirebaseBadgeUI();
-    }
-
-    function hasPendingSync() {
-        try {
-            return !!(localStorage.getItem(FB_QUEUE_KEY) || localStorage.getItem('ew_pending_offline_sync') === '1');
-        } catch (e) {
-            return false;
-        }
-    }
-
-    function updateFirebaseBadgeUI() {
-        var badge = document.getElementById('badge-net-status');
-        var cfg = getFbConfig();
-        var endpoint = getFirebaseEndpoint(cfg);
-        if (!badge) return;
-
-        if (!endpoint) {
-            badge.className = 'pill-badge pill-offline';
-            badge.textContent = navigator.onLine ? '⚪ Firebase Sin Configurar' : '🟠 Sin Internet (Modo Local)';
-            return;
-        }
-
-        if (!navigator.onLine) {
-            badge.className = 'pill-badge pill-offline';
-            badge.textContent = '🟠 Sin Internet • Cola Pendiente';
-            return;
-        }
-
-        if (hasPendingSync()) {
-            badge.className = 'pill-badge pill-offline';
-            badge.textContent = '🟡 Subiendo Cambios...';
-            return;
-        }
-
-        window.__fbConnected = true;
-        badge.className = 'pill-badge pill-online';
-        badge.textContent = '🟢 Firebase Conectado';
-    }
-
-    async function pushToFirebaseNow(silent) {
-        var cfg = getFbConfig();
-        var endpoint = getFirebaseEndpoint(cfg);
-        if (!endpoint) {
-            if (!silent && typeof window.__notifyToast === 'function') {
-                window.__notifyToast('ℹ️ Configura tu URL de Firebase en Configuración');
-            }
-            updateFirebaseBadgeUI();
-            return false;
-        }
-
-        if (!navigator.onLine) {
-            setPendingSyncFlag(true);
-            if (!silent && typeof window.__notifyToast === 'function') {
-                window.__notifyToast('🟠 Sin internet: guardado local y en cola para subir al volver la red');
-            }
-            return false;
-        }
-
-        if (fbSyncInProgress) {
-            setPendingSyncFlag(true);
-            return false;
-        }
-
-        fbSyncInProgress = true;
-        updateFirebaseBadgeUI();
-        try {
-            var snap = (typeof window.__getFirebaseSnapshot === 'function') ? window.__getFirebaseSnapshot() : {};
-            var payload = {
-                clientId: window.__EW_CLIENT_ID || 'pos_client',
-                updatedAt: Date.now(),
-                snapshot: snap
-            };
-            var resp = await fetch(endpoint, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-            if (!resp.ok) {
-                throw new Error('HTTP ' + resp.status);
-            }
-            setPendingSyncFlag(false);
-            if (!silent && typeof window.__notifyToast === 'function') {
-                window.__notifyToast('☁️ Sincronizado automáticamente con Firebase');
-            }
-            return true;
-        } catch (err) {
-            setPendingSyncFlag(true);
-            if (!silent && typeof window.__notifyToast === 'function') {
-                window.__notifyToast('⚠️ No se pudo subir a Firebase ahora; reintentará automáticamente');
-            }
-            return false;
-        } finally {
-            fbSyncInProgress = false;
-            updateFirebaseBadgeUI();
-        }
-    }
-
-    async function fetchFromFirebaseDirect() {
-        var cfg = getFbConfig();
-        var endpoint = getFirebaseEndpoint(cfg);
-        if (!endpoint || !navigator.onLine) return null;
-        try {
-            var resp = await fetch(endpoint, { cache: 'no-store' });
-            if (!resp.ok) return null;
-            var data = await resp.json();
-            if (!data || typeof data !== 'object') return null;
-            if (data.snapshot) return data;
-            return { snapshot: data, updatedAt: Date.now() };
-        } catch (e) {
-            return null;
-        }
-    }
-
-    async function pullFromFirebaseNow(silent) {
-        var cfg = getFbConfig();
-        var endpoint = getFirebaseEndpoint(cfg);
-        if (!endpoint) {
-            if (!silent && typeof window.__notifyToast === 'function') {
-                window.__notifyToast('ℹ️ Configura tu URL de Firebase en Configuración');
-            }
-            return false;
-        }
-        if (!navigator.onLine) {
-            if (!silent && typeof window.__notifyToast === 'function') {
-                window.__notifyToast('🟠 Sin internet: trabajando con datos locales');
-            }
-            return false;
-        }
-
-        try {
-            var remote = await fetchFromFirebaseDirect();
-            if (remote && remote.snapshot) {
-                var rStamp = String(remote.updatedAt || JSON.stringify(remote.snapshot).length);
-                var prevStamp = localStorage.getItem(FB_LAST_PULL_KEY) || '';
-                if (hasPendingSync()) {
-                    if (typeof window.__mergeFirebaseSnapshot === 'function') {
-                        window.__mergeFirebaseSnapshot(remote.snapshot);
-                    }
-                    await pushToFirebaseNow(true);
-                } else if (rStamp !== prevStamp) {
-                    if (typeof window.__applyFirebaseSnapshot === 'function') {
-                        window.__applyFirebaseSnapshot(remote.snapshot, true);
-                    }
-                    localStorage.setItem(FB_LAST_PULL_KEY, rStamp);
-                }
-                updateFirebaseBadgeUI();
-                if (!silent && typeof window.__notifyToast === 'function') {
-                    window.__notifyToast('🔄 Datos sincronizados desde Firebase');
-                }
-                return true;
-            }
-        } catch (e) {}
-        return false;
-    }
-
-    function injectFirebaseSetupInConfig() {
-        var cfgCard = document.querySelector('#view-config .cfg-grid .cfg-card:last-child');
-        if (!cfgCard || document.getElementById('fb-direct-url-inp')) return;
-
-        var fbBox = document.createElement('div');
-        fbBox.id = 'fb-direct-box';
-        fbBox.style.cssText = 'background:#eff6ff;border:1.5px solid #93c5fd;border-radius:10px;padding:10px;margin-bottom:6px;display:flex;flex-direction:column;gap:8px;';
-        fbBox.innerHTML =
-            '<div style="font-size:0.78rem;font-weight:900;color:#1e3a8a;">🔥 Conexión Directa Firebase Realtime Database (Auto-Sync Offline/Online)</div>' +
-            '<div class="fld" style="margin-bottom:0;">' +
-                '<label>URL de tu Base de Datos Firebase (*.firebaseio.com)</label>' +
-                '<input type="url" id="fb-direct-url-inp" placeholder="https://tu-proyecto-default-rtdb.firebaseio.com">' +
-            '</div>' +
-            '<div class="fld" style="margin-bottom:0;">' +
-                '<label>Ruta / Nodo en Firebase</label>' +
-                '<input type="text" id="fb-direct-path-inp" placeholder="djeova_empanadas_pos">' +
-            '</div>' +
-            '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-                '<button type="button" id="btn-fb-save-connect" class="btn-primary-green" style="height:36px;padding:0 12px;font-size:0.76rem;">🔥 Conectar y Sincronizar Firebase</button>' +
-                '<button type="button" id="btn-fb-flush-queue" class="tab-btn" style="height:36px;padding:0 10px;font-size:0.74rem;">⬆️ Subir Cola Pendiente</button>' +
-            '</div>';
-
-        var firstChild = cfgCard.children[1] || cfgCard.firstChild;
-        cfgCard.insertBefore(fbBox, firstChild);
-
-        var cfg = getFbConfig();
-        var urlInp = document.getElementById('fb-direct-url-inp');
-        var pathInp = document.getElementById('fb-direct-path-inp');
-        if (urlInp) urlInp.value = cfg.dbUrl || '';
-        if (pathInp) pathInp.value = cfg.path || 'djeova_empanadas_pos';
-
-        document.getElementById('btn-fb-save-connect').addEventListener('click', async function() {
-            var uVal = (urlInp.value || '').trim();
-            var pVal = (pathInp.value || 'djeova_empanadas_pos').trim() || 'djeova_empanadas_pos';
-            if (!uVal) {
-                if (typeof window.__notifyToast === 'function') window.__notifyToast('⚠️ Pega la URL de tu base de datos Firebase');
-                return;
-            }
-            var newCfg = { dbUrl: uVal, path: pVal, autoSync: true };
-            saveFbConfig(newCfg);
-            var provSel = document.getElementById('cfg-cloud-provider');
-            var cloudUrlInp = document.getElementById('cfg-cloud-url');
-            if (provSel) provSel.value = 'firebase';
-            if (cloudUrlInp) cloudUrlInp.value = getFirebaseEndpoint(newCfg);
-
-            var remote = await fetchFromFirebaseDirect();
-            if (remote && remote.snapshot) {
-                if (typeof window.__mergeFirebaseSnapshot === 'function') {
-                    window.__mergeFirebaseSnapshot(remote.snapshot);
-                }
-            }
-            await pushToFirebaseNow(false);
-        });
-
-        document.getElementById('btn-fb-flush-queue').addEventListener('click', function() {
-            pushToFirebaseNow(false);
-        });
-    }
-
-    // Hook into cloud config save button if present
-    document.addEventListener('click', function(e) {
-        var btn = e.target.closest('[data-action]');
-        if (!btn) return;
-        var act = btn.getAttribute('data-action');
-        if (act === 'save-cloud-cfg') {
-            var fbUrlInp = document.getElementById('fb-direct-url-inp');
-            var fbPathInp = document.getElementById('fb-direct-path-inp');
-            var cUrlInp = document.getElementById('cfg-cloud-url');
-            var provSel = document.getElementById('cfg-cloud-provider');
-            var chosenUrl = (fbUrlInp && fbUrlInp.value.trim()) || (cUrlInp && cUrlInp.value.trim()) || '';
-            if (chosenUrl && (!provSel || provSel.value === 'firebase' || provSel.value === 'none' || chosenUrl.indexOf('firebaseio.com') !== -1)) {
-                saveFbConfig({
-                    dbUrl: chosenUrl,
-                    path: (fbPathInp && fbPathInp.value.trim()) || 'djeova_empanadas_pos',
-                    autoSync: true
-                });
-                setTimeout(function() { pushToFirebaseNow(false); }, 150);
-            }
-        } else if (act === 'force-cloud-up') {
-            pushToFirebaseNow(false);
-        } else if (act === 'force-cloud-down') {
-            pullFromFirebaseNow(false);
-        }
-    });
-
-    // When internet comes back, automatically flush everything to Firebase
-    window.addEventListener('online', function() {
-        updateFirebaseBadgeUI();
-        setTimeout(async function() {
-            if (hasPendingSync()) {
-                var ok = await pushToFirebaseNow(false);
-                if (ok && typeof window.__notifyToast === 'function') {
-                    window.__notifyToast('✅ Conexión recuperada: todos los datos locales se subieron a Firebase');
-                }
-            } else {
-                pullFromFirebaseNow(true);
-            }
-        }, 400);
-    });
-
-    window.addEventListener('offline', function() {
-        setPendingSyncFlag(true);
-        if (typeof window.__notifyToast === 'function') {
-            window.__notifyToast('🟠 Sin internet: el POS sigue funcionando 100% offline');
-        }
-    });
-
-    // Expose overrides for snapshot push/pull/fetch
-    window.__pushFirebaseSnapshot = pushToFirebaseNow;
-    window.__pullFirebaseSnapshot = pullFromFirebaseNow;
-    window.__fetchRemoteSnapshotDirect = fetchFromFirebaseDirect;
-    window.__reconnectFirebase = function() {
-        injectFirebaseSetupInConfig();
-        updateFirebaseBadgeUI();
-        if (navigator.onLine) {
-            if (hasPendingSync()) pushToFirebaseNow(true);
-            else pullFromFirebaseNow(true);
-        }
-    };
-
-    // Periodic background sync every 20 seconds when online
-    fbListenerTimer = setInterval(function() {
-        var cfg = getFbConfig();
-        if (!getFirebaseEndpoint(cfg)) return;
-        updateFirebaseBadgeUI();
-        if (navigator.onLine) {
-            if (hasPendingSync()) {
-                pushToFirebaseNow(true);
-            } else {
-                pullFromFirebaseNow(true);
-            }
-        }
-    }, 20000);
-
-    setTimeout(function() {
-        injectFirebaseSetupInConfig();
-        updateFirebaseBadgeUI();
-        if (navigator.onLine && getFirebaseEndpoint(getFbConfig())) {
-            if (hasPendingSync()) pushToFirebaseNow(true);
-            else pullFromFirebaseNow(true);
-        }
-    }, 300);
-})();
-</script>
-
 </body>
 </html>
