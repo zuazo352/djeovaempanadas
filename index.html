@@ -7260,6 +7260,21 @@
         if (snap.bizSettings) { bizSettings = snap.bizSettings; saveData('pos_clean_biz_v1', bizSettings, true); }
         if (Array.isArray(snap.usersList) && snap.usersList.length) {
             usersList = snap.usersList;
+            if (!usersList.some(function(u) { return u && u.username && u.username.toLowerCase() === 'admin'; })) {
+                usersList.unshift({
+                    id: 1,
+                    name: 'ADMIN',
+                    username: 'admin',
+                    pass: '1234',
+                    role: 'Administrador',
+                    whAccess: 'both',
+                    priceTier: 1,
+                    defaultShift: 1,
+                    permissions: ALL_MODULE_KEYS.slice(),
+                    allowedCategories: [],
+                    allowedProducts: []
+                });
+            }
             usersList.forEach(function(u) {
                 if (u && (u.username === 'admin' || u.role === 'Administrador') && Array.isArray(u.permissions) && u.permissions.indexOf('nomina') === -1) {
                     u.permissions.push('nomina');
@@ -8589,6 +8604,7 @@
 
     function isUniversalTextInput(el) {
         if (!el || el.tagName !== 'INPUT') return false;
+        if (el.id === 'login-user-input') return false;
         if (el.type === 'number' || el.type === 'password' || el.type === 'date' || el.type === 'hidden') return false;
         if (el.hasAttribute('data-numpad')) return false;
         // Solo aplica en inputs de texto general (nombres, descripciones, teléfonos, etc.)
@@ -8851,7 +8867,19 @@
         });
     }
 
+    function bootPosUi() {
+        try { applyBrandLogosEverywhere(); } catch (e) {}
+        try { renderLoginUsers(); } catch (e) {}
+        try { updateNetworkBadge(); } catch (e) {}
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', bootPosUi);
+    } else {
+        bootPosUi();
+    }
+
     window.onload = function() {
+        bootPosUi();
         initIDB();
         registerOfflineSW();
 
